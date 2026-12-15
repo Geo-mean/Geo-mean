@@ -25,11 +25,13 @@ except ImportError as e:
     BOUNDARY_ANALYZER_AVAILABLE = False
     BoundaryAnalyzer = None
 try:
-    from geochemistry.bootstrap_median_window_analyzer import run_bootstrap_median_window_analysis
+    from geochemistry.bootstrap_median_window_analyzer import (
+        percentile_column, percentile_label, run_bootstrap_median_window_analysis
+    )
     BOOTSTRAP_MEDIAN_WINDOW_AVAILABLE = True
-    print("[INFO] Bootstrap median window analysis module imported successfully")
+    print("[INFO] Bootstrap percentile window analysis module imported successfully")
 except ImportError as e:
-    print(f"[WARNING] Failed to import bootstrap median window analysis module: {e}")
+    print(f"[WARNING] Failed to import bootstrap percentile window analysis module: {e}")
     BOOTSTRAP_MEDIAN_WINDOW_AVAILABLE = False
 
 try:
@@ -391,7 +393,7 @@ class ModernExcelAnalyzerGUI:
             menubar.add_cascade(label="Analysis", menu=analysis_menu)
             analysis_menu.add_command(label="Moving Average Analysis", command=self.run_moving_window_analysis)
             if BOOTSTRAP_MEDIAN_WINDOW_AVAILABLE:
-                analysis_menu.add_command(label="Bootstrap Median Window", command=self.run_bootstrap_median_window_analysis)
+                analysis_menu.add_command(label="Bootstrap Percentile Window", command=self.run_bootstrap_median_window_analysis)
             try:
                 from geochemistry.lowess_integration import LOWESS_AVAILABLE, run_lowess_analysis
                 if LOWESS_AVAILABLE:
@@ -1388,11 +1390,11 @@ class ModernExcelAnalyzerGUI:
         )
         analysis_btn.pack(side=tk.LEFT, padx=(0, 10))
 
-        # Bootstrap Median Window button (新增)
+        # Bootstrap Percentile Window button (新增)
         if BOOTSTRAP_MEDIAN_WINDOW_AVAILABLE:
             bootstrap_median_btn = tk.Button(
                 content_frame,
-                text="Bootstrap Median",
+                text="Bootstrap Percentile",
                 command=self.run_bootstrap_median_window_analysis,
                 bg='#9c27b0',
                 fg='white',
@@ -2036,9 +2038,9 @@ class ModernExcelAnalyzerGUI:
             self.show_error_message('Analysis Error', error_msg)
 
     def run_bootstrap_median_window_analysis(self):
-        """Bootstrap Median Moving Window Analysis"""
+        """Bootstrap Percentile Moving Window Analysis"""
         try:
-            print("[BOOTSTRAP-MEDIAN-WINDOW] Starting analysis...")
+            print("[BOOTSTRAP-PERCENTILE-WINDOW] Starting analysis...")
 
             # Validate data
             is_valid, message = self.data_manager.validate_data_for_operation()
@@ -2062,7 +2064,7 @@ class ModernExcelAnalyzerGUI:
 
             # Show parameter dialog (reuse Moving Average dialog with Bootstrap title)
             from ui.moving_window_dialog import show_enhanced_moving_window_dialog
-            params = show_enhanced_moving_window_dialog(self.root, numeric_columns, title="Bootstrap Median Window Analysis",
+            params = show_enhanced_moving_window_dialog(self.root, numeric_columns, title="Bootstrap Percentile Window Analysis",
                                                         show_method_options=False)
 
             if not params:
@@ -2078,15 +2080,16 @@ class ModernExcelAnalyzerGUI:
             self._execute_bootstrap_median_window_analysis(params)
 
         except Exception as e:
-            print(f"[ERROR] Bootstrap median analysis failed: {e}")
+            print(f"[ERROR] Bootstrap percentile analysis failed: {e}")
             import traceback
             traceback.print_exc()
             self.show_error_message('Error', f"Analysis failed: {str(e)}")
 
     def _execute_bootstrap_median_window_analysis(self, params):
-        """Execute Bootstrap median moving window analysis core logic"""
+        """Execute Bootstrap percentile moving window analysis core logic"""
         try:
-            self.update_status("[BOOTSTRAP-MEDIAN-WINDOW] Executing analysis...")
+            label = percentile_label(params.get("percentile", 50))
+            self.update_status(f"[Bootstrap {label}] Executing analysis...")
 
             # Get current data
             current_data = None
@@ -2100,15 +2103,13 @@ class ModernExcelAnalyzerGUI:
             if current_data is None or len(current_data) == 0:
                 raise ValueError("No data available")
 
-            print(f"[BOOTSTRAP-MEDIAN-WINDOW] Using data: {len(current_data)} rows")
+            print(f"[BOOTSTRAP-PERCENTILE-WINDOW] Using data: {len(current_data)} rows")
 
             # Execute in background thread
             import threading
 
             def analyze_thread():
                 try:
-                    from geochemistry.bootstrap_median_window_analyzer import run_bootstrap_median_window_analysis
-
                     result_df = run_bootstrap_median_window_analysis(
                         data=current_data,
                         params=params,
@@ -2139,44 +2140,46 @@ class ModernExcelAnalyzerGUI:
             raise
 
     def _handle_bootstrap_median_results(self, result_df, params):
-        """Handle Bootstrap median analysis results"""
+        """Handle Bootstrap percentile analysis results"""
         try:
-            print("[BOOTSTRAP-MEDIAN-WINDOW] Processing analysis results...")
+            print("[BOOTSTRAP-PERCENTILE-WINDOW] Processing analysis results...")
             print(f"[DEBUG] Result shape: {result_df.shape}")
             print(f"[DEBUG] Column names: {list(result_df.columns)}")
 
-            if hasattr(self, 'moving_window_integration'):
+            if self.moving_window_integration is not None:
                 self.moving_window_integration.analysis_results = result_df
 
             age_col = params['age_column']
             target_col = params['target_column']
 
             plot_data = result_df.copy()
-            median_col = f'{target_col}_median'
+            percentile = params.get("percentile", 50)
+            label = percentile_label(percentile)
+            result_col = percentile_column(target_col, percentile)
 
-            print(f"[DEBUG] Using column: {median_col}")
+            print(f"[DEBUG] Using column: {result_col}")
 
             chart_type = "Line Chart"
 
             self.analysis_original_columns = {
                 'age_column': age_col,
                 'target_column': target_col,
-                'is_median_analysis': True
+                'is_median_analysis': percentile == 50
             }
 
             success, message = self.chart_controller.generate_chart(
                 data=plot_data,
                 x_col=age_col,
-                y_col=median_col,
+                y_col=result_col,
                 chart_type=chart_type
             )
 
             if success:
-                valid_count = result_df[median_col].notna().sum()
+                valid_count = result_df[result_col].notna().sum()
                 total_count = len(result_df)
 
                 summary = (
-                    f"Bootstrap Median Moving Window Analysis Complete!\n\n"
+                    f"Bootstrap Percentile Moving Window Analysis Complete!\n\n"
                     f"Total windows: {total_count}\n"
                     f"Valid windows: {valid_count}\n"
                     f"Success rate: {valid_count / total_count * 100:.1f}%\n\n"
@@ -2185,12 +2188,12 @@ class ModernExcelAnalyzerGUI:
                     f"  Step size: {params['step_size']} Ma\n"
                     f"  Age range: {params['min_age']}-{params['max_age']} Ma\n"
                     f"  Min samples: {params.get('min_samples', 5)}\n"
-                    f"  Statistic: Bootstrap median (±2σ)"
+                    f"  Statistic: Bootstrap {label} (±2σ)"
                 )
 
                 print("[SUCCESS] Analysis complete")
                 print(summary)
-                self.update_status("[BOOTSTRAP-MEDIAN-WINDOW] Complete")
+                self.update_status(f"[Bootstrap {label}] Complete")
             else:
                 self.show_error_message('Error', f"Plotting failed: {message}")
 

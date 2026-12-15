@@ -1,27 +1,44 @@
-"""
-Bootstrap Median Window Analyzer
-geochemistry/bootstrap_median_window_analyzer.py
-
-Specialized for calculating bootstrap median statistics in moving windows
-Reuses existing window generation and boundary processing logic, only modifies statistical calculations
-"""
+"""Bootstrap percentile windows. Keep the original median API and P50 column names."""
 
 import pandas as pd
 import numpy as np
 from typing import Dict, Optional, Callable
 
 
+def parse_percentile(value):
+    """Accept a single percentage, optionally followed by a percent sign."""
+    if isinstance(value, str):
+        value = value.strip()
+        if value.endswith(("%", "％")):
+            value = value[:-1].strip()
+    message = "Enter one percentile from 0 to 100, e.g. 50, 90 or 97.5."
+    try:
+        number = float(value)
+    except (TypeError, ValueError, OverflowError):
+        raise ValueError(message) from None
+    if not 0 <= number <= 100:
+        raise ValueError(message)
+    return number if number else 0.0
+
+
+def percentile_label(percentile):
+    return "P" + np.format_float_positional(float(percentile), trim="-")
+
+
+def percentile_column(target_column, percentile):
+    suffix = "median" if percentile == 50 else percentile_label(percentile)
+    return f"{target_column}_{suffix}"
+
+
 class BootstrapMedianWindowAnalyzer:
-    """Bootstrap Median Window Analyzer"""
+    """Estimate one percentile using the legacy median window and error conventions."""
 
-    def __init__(self, n_bootstrap: int = 10000):
-        """
-        Initialize analyzer
-
-        Parameters:
-            n_bootstrap: Number of bootstrap resamples, default 10000
-        """
+    def __init__(self, n_bootstrap: int = 10000, percentile: float = 50):
+        if n_bootstrap < 1:
+            raise ValueError("At least one bootstrap resample is required.")
         self.n_bootstrap = n_bootstrap
+        self.percentile = parse_percentile(percentile)
+        self.label = percentile_label(self.percentile)
 
     def analyze(self,
                 data: pd.DataFrame,
@@ -34,7 +51,7 @@ class BootstrapMedianWindowAnalyzer:
                 min_samples: int = 5,
                 progress_callback: Optional[Callable] = None) -> Optional[pd.DataFrame]:
         """
-        Execute Bootstrap median moving window analysis
+        Execute Bootstrap percentile moving window analysis
 
         Parameters:
             data: Input data
@@ -51,10 +68,10 @@ class BootstrapMedianWindowAnalyzer:
             Result DataFrame, same format as moving window analysis
         """
         try:
-            print(f"[BOOTSTRAP-MEDIAN-WINDOW] Starting analysis...")
+            print(f"[BOOTSTRAP-{self.label}] Starting analysis...")
             print(
-                f"[BOOTSTRAP-MEDIAN-WINDOW] Parameters: window={window_size}, step={step_size}, range={min_age}-{max_age}")
-            print(f"[BOOTSTRAP-MEDIAN-WINDOW] Min samples={min_samples}, Bootstrap iterations={self.n_bootstrap}")
+                f"[BOOTSTRAP-{self.label}] Parameters: window={window_size}, step={step_size}, range={min_age}-{max_age}")
+            print(f"[BOOTSTRAP-{self.label}] Min samples={min_samples}, Bootstrap iterations={self.n_bootstrap}")
 
             # 1. Data validation and cleaning
             clean_data, age_data, target_data, valid_mask = self._prepare_data(
@@ -62,49 +79,37 @@ class BootstrapMedianWindowAnalyzer:
             )
 
             if progress_callback:
-                progress_callback(f"[MEDIAN] Valid data: {valid_mask.sum()} rows")
+                progress_callback(f"[{self.label}] Valid data: {valid_mask.sum()} rows")
 
             # 2. Generate moving windows
             windows = self._generate_windows(min_age, max_age, window_size, step_size)
 
             if progress_callback:
-                progress_callback(f"[MEDIAN] Generated {len(windows)} windows")
+                progress_callback(f"[{self.label}] Generated {len(windows)} windows")
 
-            print(f"[BOOTSTRAP-MEDIAN-WINDOW] Generated {len(windows)} windows")
+            print(f"[BOOTSTRAP-{self.label}] Generated {len(windows)} windows")
 
-            # 3. Execute Bootstrap median analysis for each window
-            results = self._analyze_windows(
+            # 3. Execute bootstrap percentile analysis for each window
+            results_df = self._analyze_windows(
                 age_data, target_data, valid_mask,
                 windows, age_column, target_column,
                 min_samples, progress_callback
             )
 
-            # 4. Validate results (Fix: proper DataFrame checking)
-            if results is None:
-                print("[WARNING] No results generated - results is None")
+            if results_df.empty:
+                print("[WARNING] No windows generated")
                 return None
 
-            if isinstance(results, list) and len(results) == 0:
-                print("[WARNING] No results generated - empty list")
-                return None
-
-            if isinstance(results, pd.DataFrame) and results.empty:
-                print("[WARNING] No results generated - empty DataFrame")
-                return None
-
-            # results is already a DataFrame from _analyze_windows
-            results_df = results
-
-            valid_count = results_df[f'{target_column}_median'].notna().sum()
-            print(f"[SUCCESS] Bootstrap median analysis complete: {len(results_df)} windows, {valid_count} valid")
+            valid_count = results_df[percentile_column(target_column, self.percentile)].notna().sum()
+            print(f"[SUCCESS] Bootstrap percentile analysis complete: {len(results_df)} windows, {valid_count} valid")
 
             if progress_callback:
-                progress_callback(f"[MEDIAN] Analysis complete: {valid_count}/{len(results_df)} valid windows")
+                progress_callback(f"[{self.label}] Analysis complete: {valid_count}/{len(results_df)} valid windows")
 
             return results_df
 
         except Exception as e:
-            print(f"[ERROR] Bootstrap median analysis failed: {e}")
+            print(f"[ERROR] Bootstrap percentile analysis failed: {e}")
             import traceback
             traceback.print_exc()
             raise
@@ -156,108 +161,58 @@ class BootstrapMedianWindowAnalyzer:
     def _analyze_windows(self, age_data, target_data, valid_mask,
                          windows, age_column, target_column,
                          min_samples, progress_callback):
-        """Execute Bootstrap median analysis for each window"""
+        """Execute Bootstrap percentile analysis for each window"""
         results = []
-        valid_windows = 0
-        skipped_windows = 0
+        value_col = percentile_column(target_column, self.percentile)
+        pair_col = f"{age_column}-{value_col}"
 
         for i, (center, low, high) in enumerate(windows):
-            try:
-                # Get data within window
-                window_mask = (age_data >= low) & (age_data <= high) & valid_mask
-                window_values = target_data[window_mask].dropna().values
+            window_mask = (age_data >= low) & (age_data <= high) & valid_mask
+            window_values = target_data[window_mask].to_numpy()
+            estimate = error = np.nan
+            pair = f"{center}-NaN"
 
-                # Check sample count
-                if len(window_values) < min_samples:
-                    # Insufficient samples, record NaN
-                    results.append({
-                        age_column: center,
-                        f'{target_column}_median': np.nan,
-                        f'{age_column}-{target_column}_median': f"{center}-NaN",
-                        'std_error': np.nan,
-                        'sample_count': len(window_values),
-                        'window_low': low,
-                        'window_high': high
-                    })
-                    skipped_windows += 1
-                    continue
+            if len(window_values) >= min_samples:
+                estimates = self._bootstrap_percentiles(window_values)
+                estimate = np.mean(estimates)
+                # Legacy std_error stores the error bar half-width (2σ), not 1σ.
+                error = 2 * np.std(estimates, ddof=0)
+                pair = f"{center}-{estimate:.6f}"
 
-                # Execute Bootstrap median analysis
-                bootstrap_medians = self._bootstrap_resample_median(window_values)
+            results.append({
+                age_column: center,
+                value_col: estimate,
+                pair_col: pair,
+                'std_error': error,
+                'sample_count': len(window_values),
+                'window_low': low,
+                'window_high': high
+            })
+            if progress_callback and (i + 1) % 10 == 0:
+                progress_callback(
+                    f"[{self.label}] Processing window {i + 1}/{len(windows)} "
+                    f"(center: {center:.0f}Ma, samples: {len(window_values)})"
+                )
 
-                # Calculate statistics
-                median_mean = np.mean(bootstrap_medians)  # Mean of medians
-                median_std = np.std(bootstrap_medians, ddof=0)  # Standard deviation
-                std_error = 2 * median_std  # 2σ error
+        return pd.DataFrame(results)
 
-                # Save results
-                results.append({
-                    age_column: center,
-                    f'{target_column}_median': median_mean,
-                    f'{age_column}-{target_column}_median': f"{center}-{median_mean:.6f}",
-                    'std_error': std_error,
-                    'sample_count': len(window_values),
-                    'window_low': low,
-                    'window_high': high
-                })
-
-                valid_windows += 1
-
-                # Progress callback
-                if progress_callback and (i + 1) % 10 == 0:
-                    progress_callback(
-                        f"[MEDIAN] Processing window {i + 1}/{len(windows)} "
-                        f"(center: {center:.0f}Ma, samples: {len(window_values)})"
-                    )
-
-            except Exception as e:
-                print(f"[ERROR] Window {center} processing failed: {e}")
-                continue
-
-        print(f"[INFO] Valid windows: {valid_windows}/{len(windows)}")
-        print(f"[INFO] Skipped windows: {skipped_windows} (insufficient samples)")
-
-        # Ensure correct column order
-        if results:
-            results_df = pd.DataFrame(results)
-            column_order = [
-                age_column,
-                f'{target_column}_median',
-                f'{age_column}-{target_column}_median',
-                'std_error',
-                'sample_count',
-                'window_low',
-                'window_high'
-            ]
-            return results_df[column_order]
-
-        return []
-
-    def _bootstrap_resample_median(self, values: np.ndarray) -> np.ndarray:
-        """
-        Bootstrap resample to calculate median
-
-        Parameters:
-            values: Data within window
-
-        Returns:
-            bootstrap_medians: Array of medians from each resample
-        """
-        bootstrap_medians = []
-        n_samples = len(values)
-
-        # Set random seed (consistent with moving_window_integration)
-        np.random.seed(42)
-
-        for _ in range(self.n_bootstrap):
-            # Sample with replacement
-            sample_indices = np.random.randint(0, n_samples, size=n_samples)
-            sample = values[sample_indices]
-
-            # Calculate median (key: use median instead of mean)
-            bootstrap_medians.append(np.median(sample))
-
-        return np.array(bootstrap_medians)
+    def _bootstrap_percentiles(self, values: np.ndarray) -> np.ndarray:
+        """Reuse the historical per-window random sequence without changing global RNG state."""
+        rng = np.random.RandomState(42)
+        n = len(values)
+        # Limit temporary array sizes even for large windows.
+        batch_size = max(1, 250_000 // n)
+        estimates = []
+        for offset in range(0, self.n_bootstrap, batch_size):
+            rows = min(batch_size, self.n_bootstrap - offset)
+            samples = values[rng.randint(0, n, size=(rows, n))]
+            if self.percentile == 50:
+                batch = np.median(samples, axis=1)
+            else:
+                batch = np.percentile(samples.astype(float, copy=False), self.percentile,
+                                      axis=1, method="linear")
+            estimates.append(batch)
+        return np.concatenate(estimates)
 
 
 # ===== Convenience Functions =====
@@ -268,7 +223,7 @@ def run_bootstrap_median_window_analysis(
         progress_callback: Optional[Callable] = None
 ) -> Optional[pd.DataFrame]:
     """
-    Run Bootstrap median moving window analysis (convenience function)
+    Run Bootstrap percentile moving window analysis (convenience function)
 
     Parameters:
         data: Input data
@@ -281,6 +236,7 @@ def run_bootstrap_median_window_analysis(
             - max_age: Maximum age
             - min_samples: Minimum sample size (optional, default 5)
             - n_bootstrap: Bootstrap iterations (optional, default 10000)
+            - percentile: One percentile in [0, 100] (default 50)
         progress_callback: Progress callback function
 
     Returns:
@@ -297,7 +253,9 @@ def run_bootstrap_median_window_analysis(
     n_bootstrap = params.get('n_bootstrap', 10000)
 
     # Create analyzer
-    analyzer = BootstrapMedianWindowAnalyzer(n_bootstrap=n_bootstrap)
+    analyzer = BootstrapMedianWindowAnalyzer(
+        n_bootstrap=n_bootstrap, percentile=params.get("percentile", 50)
+    )
 
     # Execute analysis
     return analyzer.analyze(
@@ -316,7 +274,7 @@ def run_bootstrap_median_window_analysis(
 # ===== Test Code =====
 
 if __name__ == "__main__":
-    print("=== Bootstrap Median Window Analyzer Test ===\n")
+    print("=== Bootstrap Percentile Window Analyzer Test ===\n")
 
     # Generate test data
     np.random.seed(42)

@@ -17,7 +17,7 @@ class SimpleMovingWindowDialog:
         self.numeric_columns = numeric_columns
         self.result = None
         self.window_title = title
-        # False for analyses that ignore boundary mode / analysis method (e.g. Bootstrap Median Window)
+        # False for analyses that ignore boundary mode / analysis method (e.g. Bootstrap Percentile Window)
         self.show_method_options = show_method_options
 
         # Create dialog window
@@ -74,6 +74,8 @@ class SimpleMovingWindowDialog:
         self.max_age_var = tk.StringVar(value="")
         self.window_size_var = tk.StringVar(value="")
         self.step_size_var = tk.StringVar(value="")
+        if not self.show_method_options:
+            self.percentile_var = tk.StringVar(self.dialog, value="50")
         self.boundary_mode_var = tk.StringVar(value="exclusive")
         self.analysis_method_var = tk.StringVar(value="quick")
         self.min_samples_var = tk.StringVar(value="5")
@@ -113,8 +115,8 @@ class SimpleMovingWindowDialog:
         else:
             tk.Label(
                 main_frame,
-                text="Each window uses all samples within its range. The median and its error\n"
-                     "are estimated from 10,000 bootstrap resamples.",
+                text="Each window uses 10,000 bootstrap resamples. The curve shows the mean\n"
+                     "of the selected sample percentiles, with ±2σ error bars.",
                 font=('Arial', 9), fg='#666666', justify=tk.LEFT
             ).pack(anchor='w', pady=(0, 15))
 
@@ -234,6 +236,13 @@ class SimpleMovingWindowDialog:
 
         tk.Label(step_frame, text="Step Size:", width=12, anchor='w').pack(side=tk.LEFT)
         tk.Entry(step_frame, textvariable=self.step_size_var, width=10).pack(side=tk.LEFT, padx=10)
+
+        if not self.show_method_options:
+            row = tk.Frame(frame)
+            row.pack(fill=tk.X, padx=10, pady=5)
+            tk.Label(row, text="Percentile (%):", width=12, anchor="w").pack(side=tk.LEFT)
+            tk.Entry(row, textvariable=self.percentile_var, width=10).pack(side=tk.LEFT, padx=10)
+            tk.Label(row, text="0–100  (50 = median)", fg="#666666").pack(side=tk.LEFT)
 
     def create_boundary_mode(self, parent):
         """Create boundary mode selection area"""
@@ -379,6 +388,10 @@ class SimpleMovingWindowDialog:
         actual_value = mode_mapping.get(selected_display, "exclusive")
         self.boundary_mode_var.set(actual_value)
 
+    def _read_percentile(self):
+        from geochemistry.bootstrap_median_window_analyzer import parse_percentile
+        return parse_percentile(self.percentile_var.get())
+
     def validate_parameters(self) -> Tuple[bool, str]:
         """Validate parameters"""
         if not self.age_column_var.get():
@@ -418,6 +431,12 @@ class SimpleMovingWindowDialog:
         except ValueError:
             return False, 'Please enter valid numeric values'
 
+        if not self.show_method_options:
+            try:
+                self._read_percentile()
+            except ValueError as exc:
+                return False, str(exc)
+
         return True, 'Parameter validation passed'
 
     def get_parameters(self) -> Dict:
@@ -444,6 +463,8 @@ class SimpleMovingWindowDialog:
             'enable_outlier_removal': False,
         }
 
+        if not self.show_method_options:
+            params['percentile'] = self._read_percentile()
         return params
 
     def on_confirm(self):
