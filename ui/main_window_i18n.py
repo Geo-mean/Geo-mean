@@ -373,6 +373,11 @@ class ModernExcelAnalyzerGUI:
             # Edit 菜单：撤销 / 重做 / 重置
             self._add_edit_menu(menubar)
 
+            plot_menu = tk.Menu(menubar, tearoff=0)
+            menubar.add_cascade(label="Plot", menu=plot_menu)
+            plot_menu.add_command(label="Scatter Plot", command=self.generate_chart)
+            plot_menu.add_command(label="Histogram", command=self.open_histogram)
+
             # Process 菜单
             process_menu = tk.Menu(menubar, tearoff=0)
             menubar.add_cascade(label="Process", menu=process_menu)
@@ -3944,6 +3949,31 @@ class ModernExcelAnalyzerGUI:
             print(f"[ERROR] 更新分析状态失败: {e}")
 
     # ======== 图表生成方法 ========
+
+    def open_histogram(self):
+        """Plot one column of the current dataset, independently of the X/Y pair."""
+        from ui.histogram_dialog import HistogramWindow
+
+        data = self.global_data_manager.get_current_data(copy=False)
+        if data is None:
+            data = self.data
+        if data is None or data.empty:
+            self.show_warning_message("Histogram", "Please load data first.")
+            return
+        numeric = data.select_dtypes(include=[np.number])
+        if numeric.empty:
+            self.show_warning_message("Histogram", "No numeric columns available.")
+            return
+        window = HistogramWindow(self.root, numeric, self.x_col_var.get())
+        windows = self.chart_controller.chart_windows
+        windows.append(window)
+
+        def close():
+            if window in windows:
+                windows.remove(window)
+            window.destroy()
+
+        window.protocol("WM_DELETE_WINDOW", close)
 
     def generate_chart(self):
         """生成图表 - 修复版"""
