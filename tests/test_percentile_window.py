@@ -2,6 +2,7 @@ import tempfile
 import tkinter as tk
 import unittest
 from pathlib import Path
+from tkinter import ttk
 from types import SimpleNamespace
 from unittest.mock import patch
 
@@ -81,6 +82,75 @@ class PercentileWindowTests(unittest.TestCase):
         self.root.withdraw()
         self.addCleanup(self.root.destroy)
 
+    def check_panel(self, window, title, data):
+        from matplotlib.backends.backend_tkagg import NavigationToolbar2Tk
+        import matplotlib.pyplot as plt
+
+        window.withdraw()
+        toolbar = next(w for w in descendants(window) if isinstance(w, NavigationToolbar2Tk))
+        self.addCleanup(plt.close, toolbar.canvas.figure)
+        ctrl = toolbar.canvas.axis_controller
+        ax = ctrl.ax
+        pd.testing.assert_frame_equal(ctrl.chart_data, data)
+        buttons = {w["text"]: w for w in descendants(window) if isinstance(w, ttk.Button)}
+        panel = buttons["Reset Settings"].master
+        self.assertTrue(any(isinstance(w, ttk.Label) and w["text"] == title
+                            for w in panel.winfo_children()))
+        limits = ax.get_xlim() + ax.get_ylim()
+        with patch("tkinter.messagebox.showerror") as error, patch("tkinter.messagebox.showinfo"):
+            ctrl.x_min_entry.delete(0, tk.END)
+            ctrl.x_min_entry.insert(0, "-10")
+            buttons["Apply Range"].invoke()
+            self.assertEqual(ax.get_xlim()[0], -10.)
+            buttons["Hide Panel"].invoke()
+            self.assertFalse(panel.winfo_manager())
+            buttons["Hide Panel"].invoke()
+            self.assertEqual(panel.winfo_manager(), "pack")
+            self.assertEqual(ax.get_xlim()[0], -10.)
+            buttons["Reset Settings"].invoke()
+            np.testing.assert_allclose(ax.get_xlim() + ax.get_ylim(), limits)
+            with patch("tkinter.filedialog.asksaveasfilename", return_value="plot.png"), \
+                    patch.object(ax.figure, "savefig") as save:
+                buttons["Save Chart"].invoke()
+                save.assert_called_once_with("plot.png", dpi=300, bbox_inches="tight")
+            buttons["View Data"].invoke()
+            error.assert_not_called()
+        self.assertTrue(any(isinstance(w, tk.Toplevel) and "Data View" in w.title()
+                            for w in window.winfo_children()))
+        # Let the window and the data sheet finish their deferred redraws before teardown.
+        self.root.after(250, self.root.quit)
+        self.root.mainloop()
+        return ax
+
+    def test_moving_average_panel(self):
+        from ui.main_window_i18n import ModernExcelAnalyzerGUI
+
+        app = ModernExcelAnalyzerGUI(self.root)
+        frame = pd.DataFrame({"Age": [5., 10., 15.], "ThU_mean": [2., 5., 4.],
+                              "sample_count": [15, 29, 8], "2SE": [.1, .4, .3]})
+        app.geochem_analysis_results = frame
+        self.assertTrue(app.auto_generate_chart_after_analysis("Age", "ThU_mean", frame))
+        ax = self.check_panel(app.chart_controller.chart_windows[-1], "Moving Average", frame)
+        np.testing.assert_allclose(ax.lines[0].get_ydata(), frame.ThU_mean)
+        self.assertEqual(len(ax.collections[0].get_segments()), len(frame))
+
+    def test_lowess_panel(self):
+        from geochemistry.lowess_chart import show_lowess_chart, _summary_text
+        from ui.main_window_i18n import ModernExcelAnalyzerGUI
+
+        app = ModernExcelAnalyzerGUI(self.root)
+        points = sample_data()
+        result = pd.DataFrame({"x": [0., 10., 20.], "y_fit": [0., 100., 400.],
+                               "ci_low": [-5., 90., 380.], "ci_high": [5., 110., 420.]})
+        params = dict(x_column="Age", y_column="ThU", frac=.2, it=3, n_boot=500,
+                      ci_level=95, fast=True, band_type="percentile", _elapsed=3.6)
+        window = show_lowess_chart(app, points, result, params)
+        self.assertTrue(any(isinstance(w, tk.Label) and w["text"] == _summary_text(points, params)
+                            for w in descendants(window)))
+        ax = self.check_panel(window, "LOWESS Curve", points)
+        np.testing.assert_allclose(ax.lines[0].get_ydata(), result.y_fit)
+        self.assertIn("95% CI", ax.get_legend_handles_labels()[1])
+
     def test_dialog_and_moving_average(self):
         from ui.moving_window_dialog import SimpleMovingWindowDialog
 
@@ -102,8 +172,6 @@ class PercentileWindowTests(unittest.TestCase):
             dialog.on_cancel()
 
     def test_chart_and_export(self):
-        from matplotlib.backends.backend_tkagg import NavigationToolbar2Tk
-        import matplotlib.pyplot as plt
         from ui.main_window_i18n import ModernExcelAnalyzerGUI
 
         app = ModernExcelAnalyzerGUI(self.root)
@@ -117,17 +185,13 @@ class PercentileWindowTests(unittest.TestCase):
             app._handle_bootstrap_median_results(frame, params)
             error.assert_not_called()
             window = app.chart_controller.chart_windows[-1]
-            window.withdraw()
-            toolbar = next(w for w in descendants(window) if isinstance(w, NavigationToolbar2Tk))
-            ax = toolbar.canvas.figure.axes[0]
-            self.addCleanup(plt.close, toolbar.canvas.figure)
+            ax = self.check_panel(window, "Bootstrap Percentile", frame)
             self.assertIn("P97.5", ax.get_title())
             self.assertIn("P97.5", ax.get_ylabel())
             np.testing.assert_allclose(ax.lines[0].get_ydata(), frame["ThU_P97.5"])
             for i, segment in enumerate(ax.collections[0].get_segments()[:-1]):
                 expected = frame["ThU_P97.5"][i] + np.array([-1, 1]) * frame.std_error[i]
                 np.testing.assert_allclose(segment[:, 1], expected)
-            toolbar.canvas.axis_controller._view_data()
             error.assert_not_called()
             export = next(w for w in descendants(window)
                           if isinstance(w, tk.Button) and w["text"] == "Export")

@@ -1,17 +1,47 @@
-"""
-最简洁的轴长度控制模块 - interactive/axis_length_control.py
-仅保留手动数值输入功能，符合语言管理器
-"""
-
+"""Shared chart layout and axis controls."""
 import tkinter as tk
-from tkinter import messagebox
+from tkinter import messagebox, ttk
 from config.languages import language_manager
 
 
-class AxisLengthController:
-    """最简洁的轴长度控制器 - 仅手动数值输入"""
+def embed_chart(window, ax, data, x_col, y_col, title, summary):
+    """Mount a figure and its range panel in a scatter, moving-window or LOWESS window."""
+    from matplotlib.backends.backend_tkagg import FigureCanvasTkAgg, NavigationToolbar2Tk
 
-    def __init__(self, parent, ax, canvas, chart_data, x_col, y_col):
+    body = tk.Frame(window, bg="white")
+    body.pack(fill="both", expand=True, padx=10, pady=10)
+    header = tk.Frame(body, bg="white")
+    header.pack(fill="x", pady=(0, 10))
+    panel = ttk.Frame(body, padding=12)
+    panel.pack(side="right", fill="y")
+    chart = tk.Frame(body, bg="white")
+    chart.pack(fill="both", expand=True)
+
+    def toggle_panel():
+        if panel.winfo_manager():
+            panel.pack_forget()
+            toggle.configure(text="Show Panel")
+        else:
+            panel.pack(side="right", fill="y", before=chart)
+            toggle.configure(text="Hide Panel")
+
+    toggle = ttk.Button(header, text="Hide Panel", command=toggle_panel)
+    toggle.pack(side="right")
+    info = tk.Label(header, text=summary, bg="white", fg="#475569", anchor="w", justify="left")
+    info.pack(side="left", fill="x", expand=True, padx=(0, 8))
+    info.bind("<Configure>", lambda event: info.configure(wraplength=max(1, event.width - 6)))
+
+    canvas = FigureCanvasTkAgg(ax.figure, chart)
+    canvas.draw()
+    NavigationToolbar2Tk(canvas, chart).update()
+    canvas.get_tk_widget().pack(fill="both", expand=True)
+    canvas.axis_controller = AxisLengthController(panel, ax, canvas, data, x_col, y_col, title)
+
+
+class AxisLengthController:
+    """Shared range, reset, data and save controls for embedded figures."""
+
+    def __init__(self, parent, ax, canvas, chart_data, x_col, y_col, title="Chart"):
         self.ax = ax
         self.canvas = canvas
         self.x_col = x_col
@@ -24,105 +54,52 @@ class AxisLengthController:
         self.current_ylim = list(ax.get_ylim())
 
         # 创建输入控件
-        self.create_input_controls(parent)
+        self.create_input_controls(parent, title)
 
-    def create_input_controls(self, parent):
-        """创建输入控件"""
-        # 主容器
-        control_frame = tk.Frame(parent, bg='white', relief=tk.RIDGE, bd=1)
-        control_frame.pack(fill=tk.X, padx=5, pady=5)
+    def create_input_controls(self, parent, title):
+        self.initial_xlim = tuple(self.current_xlim)
+        self.initial_ylim = tuple(self.current_ylim)
+        parent.columnconfigure((0, 1), weight=1)
+        ttk.Label(parent, text=title, font=("Segoe UI", 12, "bold")).grid(
+            row=0, column=0, columnspan=2, sticky="w", pady=(0, 8))
 
-        # 内容容器
-        content_frame = tk.Frame(control_frame, bg='white', padx=10, pady=8)
-        content_frame.pack(fill=tk.X)
+        box = ttk.LabelFrame(parent, text="Axis Range", padding=6)
+        box.grid(row=1, column=0, columnspan=2, sticky="ew")
+        for col, name in enumerate(("Min", "Max"), 1):
+            box.columnconfigure(col, weight=1)
+            ttk.Label(box, text=name).grid(row=0, column=col)
 
-        # 标题
-        title_label = tk.Label(
-            content_frame,
-            text=language_manager.get_text('axis_length_control', '轴长度控制'),
-            font=('Arial', 11, 'bold'),
-            bg='white',
-            fg='#1f2937'
-        )
-        title_label.pack(pady=(0, 8))
+        def entry_row(row, axis, limits):
+            ttk.Label(box, text=axis).grid(row=row, column=0)
+            entries = []
+            for col, value in enumerate(limits, 1):
+                entry = ttk.Entry(box, width=13)
+                entry.grid(row=row, column=col, padx=3, pady=2, sticky="ew")
+                entry.insert(0, f"{value:.12g}")
+                entries.append(entry)
+            return entries
 
-        # 输入区域
-        input_container = tk.Frame(content_frame, bg='white')
-        input_container.pack()
+        self.x_min_entry, self.x_max_entry = entry_row(1, "X", self.initial_xlim)
+        self.y_min_entry, self.y_max_entry = entry_row(2, "Y", self.initial_ylim)
+        ttk.Button(box, text="Apply Range", command=self.apply_range).grid(
+            row=3, column=0, columnspan=3, sticky="ew", pady=(5, 0))
+        ttk.Button(parent, text="Reset Settings", command=self.reset_range).grid(
+            row=2, column=0, columnspan=2, sticky="ew", pady=8)
+        ttk.Button(parent, text="View Data", command=self._view_data).grid(
+            row=3, column=0, sticky="ew", padx=(0, 6))
+        ttk.Button(parent, text="Save Chart", command=self._save_chart).grid(
+            row=3, column=1, sticky="ew")
 
-        # X轴控制
-        x_frame = tk.Frame(input_container, bg='white')
-        x_frame.pack(side=tk.LEFT, padx=(0, 20))
-
-        tk.Label(x_frame, text=f"{language_manager.get_text('x_axis', 'X轴')}:",
-                bg='white', font=('Arial', 9, 'bold')).grid(row=0, column=0, columnspan=2, pady=(0, 5))
-
-        tk.Label(x_frame, text=language_manager.get_text('min_value', '最小值'),
-                bg='white', font=('Arial', 9)).grid(row=1, column=0, padx=(0, 5), sticky='e')
-        self.x_min_entry = tk.Entry(x_frame, width=10, font=('Consolas', 9))
-        self.x_min_entry.grid(row=1, column=1, pady=2)
-        self.x_min_entry.insert(0, f"{self.current_xlim[0]:.3f}")
-
-        tk.Label(x_frame, text=language_manager.get_text('max_value', '最大值'),
-                bg='white', font=('Arial', 9)).grid(row=2, column=0, padx=(0, 5), sticky='e')
-        self.x_max_entry = tk.Entry(x_frame, width=10, font=('Consolas', 9))
-        self.x_max_entry.grid(row=2, column=1, pady=2)
-        self.x_max_entry.insert(0, f"{self.current_xlim[1]:.3f}")
-
-        # Y轴控制
-        y_frame = tk.Frame(input_container, bg='white')
-        y_frame.pack(side=tk.LEFT, padx=(20, 0))
-
-        tk.Label(y_frame, text=f"{language_manager.get_text('y_axis', 'Y轴')}:",
-                bg='white', font=('Arial', 9, 'bold')).grid(row=0, column=0, columnspan=2, pady=(0, 5))
-
-        tk.Label(y_frame, text=language_manager.get_text('min_value', '最小值'),
-                bg='white', font=('Arial', 9)).grid(row=1, column=0, padx=(0, 5), sticky='e')
-        self.y_min_entry = tk.Entry(y_frame, width=10, font=('Consolas', 9))
-        self.y_min_entry.grid(row=1, column=1, pady=2)
-        self.y_min_entry.insert(0, f"{self.current_ylim[0]:.6f}")
-
-        tk.Label(y_frame, text=language_manager.get_text('max_value', '最大值'),
-                bg='white', font=('Arial', 9)).grid(row=2, column=0, padx=(0, 5), sticky='e')
-        self.y_max_entry = tk.Entry(y_frame, width=10, font=('Consolas', 9))
-        self.y_max_entry.grid(row=2, column=1, pady=2)
-        self.y_max_entry.insert(0, f"{self.current_ylim[1]:.6f}")
-
-        # 按钮区域容器，统一宽度
-        btn_frame = tk.Frame(content_frame, bg='white')
-        btn_frame.pack(fill=tk.X, padx=10, pady=(10, 4))
-
-        apply_btn = tk.Button(
-            btn_frame,
-            text=language_manager.get_text('apply_axis_range', '应用轴范围'),
-            command=self.apply_range,
-            bg='#3b82f6', fg='white',
-            font=('Arial', 10, 'bold'),
-            cursor='hand2', pady=5, relief=tk.FLAT, bd=0
-        )
-        apply_btn.pack(fill=tk.X, pady=(0, 4))
-
-        tk.Frame(btn_frame, height=1, bg='#e5e7eb').pack(fill=tk.X, pady=(4, 4))
-
-        save_btn = tk.Button(
-            btn_frame,
-            text="Save Chart",
-            command=self._save_chart,
-            bg='#3b82f6', fg='white',
-            font=('Arial', 10, 'bold'),
-            cursor='hand2', pady=5, relief=tk.FLAT, bd=0
-        )
-        save_btn.pack(fill=tk.X, pady=(0, 4))
-
-        view_btn = tk.Button(
-            btn_frame,
-            text="View Data",
-            command=self._view_data,
-            bg='#3b82f6', fg='white',
-            font=('Arial', 10, 'bold'),
-            cursor='hand2', pady=5, relief=tk.FLAT, bd=0
-        )
-        view_btn.pack(fill=tk.X)
+    def reset_range(self):
+        self.ax.set_xlim(self.initial_xlim)
+        self.ax.set_ylim(self.initial_ylim)
+        self.current_xlim = list(self.initial_xlim)
+        self.current_ylim = list(self.initial_ylim)
+        entries = (self.x_min_entry, self.x_max_entry, self.y_min_entry, self.y_max_entry)
+        for entry, value in zip(entries, self.initial_xlim + self.initial_ylim):
+            entry.delete(0, tk.END)
+            entry.insert(0, f"{value:.12g}")
+        self.canvas.draw_idle()
 
     def _save_chart(self):
         """保存图表为图片"""

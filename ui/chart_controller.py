@@ -5,7 +5,8 @@
 import pandas as pd
 import numpy as np
 import tkinter as tk
-from tkinter import ttk, filedialog, messagebox
+from tkinter import filedialog, messagebox
+from interactive.axis_length_control import embed_chart
 from config.languages import language_manager
 
 
@@ -246,7 +247,7 @@ class ChartController:
 
         return True, language_manager.get_text('data_validation_passed', '验证通过')
 
-    def generate_chart(self, data, x_col, y_col, chart_type):
+    def generate_chart(self, data, x_col, y_col, chart_type, *, panel_title=None):
         """生成图表 - 使用tkinter内嵌matplotlib"""
         try:
             if data is None or len(data) == 0:
@@ -271,7 +272,9 @@ class ChartController:
             self.current_data = data.copy()
 
             # 使用tkinter创建图表窗口（避免matplotlib后端问题）
-            success = self._create_tkinter_chart_window(data, x_col, y_col, chart_type, chart_type_key)
+            success = self._create_tkinter_chart_window(
+                data, x_col, y_col, chart_type, chart_type_key, panel_title or chart_type
+            )
 
             if success:
                 return True, language_manager.get_text('chart_saved', f'成功生成{chart_type}')
@@ -284,7 +287,7 @@ class ChartController:
             print(f"[DEBUG] {language_manager.get_text('error_info', '错误详情')}:\n{traceback.format_exc()}")
             return False, language_manager.get_text('chart_error', f'图表生成失败: {str(e)}')
 
-    def _create_tkinter_chart_window(self, data, x_col, y_col, chart_type, chart_type_key):
+    def _create_tkinter_chart_window(self, data, x_col, y_col, chart_type, chart_type_key, panel_title):
         """创建tkinter图表窗口"""
         try:
             # 创建新窗口
@@ -301,38 +304,12 @@ class ChartController:
             # 存储窗口引用
             self.chart_windows.append(chart_window)
 
-            # 创建主框架
-            main_frame = tk.Frame(chart_window, bg='white')
-            main_frame.pack(fill=tk.BOTH, expand=True, padx=10, pady=10)
-
-            # 工具栏
-            toolbar_frame = tk.Frame(main_frame, bg='white', height=50)
-            toolbar_frame.pack(fill=tk.X, pady=(0, 10))
-            toolbar_frame.pack_propagate(False)
-
-            # 工具栏内容
-            toolbar_content = tk.Frame(toolbar_frame, bg='white')
-            toolbar_content.pack(fill=tk.X, pady=(0, 5))
-
-            # 统计信息
-            data_type = "" if self._is_moving_window_result(data, x_col, y_col) else ""
-            info_label = tk.Label(
-                toolbar_content,
-                text=f"[Scientific] {language_manager.get_text('data_preview', '数据点')}: {len(data)} | {language_manager.get_text('chart_type', '类型')}: {chart_type} | {data_type}",
-                bg='white',
-                fg='#666666',
-                font=('Arial', 9)
-            )
-            info_label.pack(side=tk.RIGHT)
-
-            # 图表区域
-            chart_frame = tk.Frame(main_frame, bg='white', relief=tk.RIDGE, bd=1)
-            chart_frame.pack(fill=tk.BOTH, expand=True)
+            chart_window.minsize(730, 480)
 
             # 尝试使用matplotlib
             try:
                 success = self._embed_matplotlib_chart_with_axis_control(
-                    chart_frame, data, x_col, y_col, chart_type_key
+                    chart_window, data, x_col, y_col, chart_type_key, panel_title
                 )
                 if success:
                     print(f"[SUCCESS] {language_manager.get_text('chart_saved', '科学期刊风格图表嵌入成功')}")
@@ -343,7 +320,7 @@ class ChartController:
             # 备用方案：使用tkinter原生绘图
             print(f"[INFO] {language_manager.get_text('chart_testing', '使用tkinter原生绘图作为备用方案')}")
             self._create_native_tkinter_chart(
-                chart_frame, data, x_col, y_col, chart_type_key
+                chart_window, data, x_col, y_col, chart_type_key
             )
 
             return True
@@ -352,31 +329,18 @@ class ChartController:
             print(f"[ERROR] {language_manager.get_text('chart_error', '创建tkinter图表窗口失败')}: {e}")
             return False
 
-    def _embed_matplotlib_chart_with_axis_control(self, parent_frame, data, x_col, y_col, chart_type_key):
+    def _embed_matplotlib_chart_with_axis_control(self, window, data, x_col, y_col,
+                                                 chart_type_key, panel_title):
         """嵌入matplotlib图表并添加轴长度控制功能 - 修复轴标签版本"""
         try:
             # 动态导入matplotlib避免后端冲突
             import matplotlib
             matplotlib.use('TkAgg', force=True)
             import matplotlib.pyplot as plt
-            from matplotlib.backends.backend_tkagg import FigureCanvasTkAgg, NavigationToolbar2Tk
 
             # 设置matplotlib支持中文
             plt.rcParams['font.sans-serif'] = ['Arial', 'DejaVu Sans']
             plt.rcParams['axes.unicode_minus'] = False
-
-            # 创建水平分割的容器
-            main_container = tk.Frame(parent_frame, bg='white')
-            main_container.pack(fill=tk.BOTH, expand=True)
-
-            # 左侧：图表区域
-            chart_container = tk.Frame(main_container, bg='white')
-            chart_container.pack(side=tk.LEFT, fill=tk.BOTH, expand=True, padx=(0, 10))
-
-            # 右侧：轴控制面板
-            control_container = tk.Frame(main_container, bg='#f8f9fa', width=350)
-            control_container.pack(side=tk.RIGHT, fill=tk.Y, padx=(10, 0))
-            control_container.pack_propagate(False)
 
             # 创建图形
             fig, ax = plt.subplots(figsize=(8, 6))
@@ -447,91 +411,7 @@ class ChartController:
 
             plt.tight_layout()
 
-            # 嵌入到tkinter
-            canvas = FigureCanvasTkAgg(fig, chart_container)
-            canvas.draw()
-            canvas.get_tk_widget().pack(fill=tk.BOTH, expand=True)
-
-            # 添加工具栏
-            toolbar_frame = tk.Frame(chart_container)
-            toolbar_frame.pack(fill=tk.X)
-            toolbar = NavigationToolbar2Tk(canvas, toolbar_frame)
-            toolbar.update()
-
-            # 创建轴长度控制器
-            try:
-                from interactive.axis_length_control import AxisLengthController
-
-                # 控制面板标题
-                control_header = tk.Frame(control_container, bg='#f8f9fa', height=40)
-                control_header.pack(fill=tk.X, padx=5, pady=5)
-                control_header.pack_propagate(False)
-
-                control_content = tk.Frame(control_container, bg='#f8f9fa')
-                control_content.pack(fill=tk.BOTH, expand=True, padx=5, pady=(0, 5))
-
-                # 控制面板可见性
-                control_visible = tk.BooleanVar(value=True)
-
-                def toggle_control_panel():
-                    """切换控制面板显示/隐藏"""
-                    if control_visible.get():
-                        control_content.pack_forget()
-                        toggle_btn.config(text=f"< {language_manager.get_text('show_control', '显示控制')}")
-                        control_container.config(width=100)
-                        control_visible.set(False)
-                    else:
-                        control_content.pack(fill=tk.BOTH, expand=True, padx=5, pady=(0, 5))
-                        toggle_btn.config(text=f"> {language_manager.get_text('hide_control', '隐藏控制')}")
-                        control_container.config(width=350)
-                        control_visible.set(True)
-
-                toggle_btn = tk.Button(
-                    control_header,
-                    text=f"> {language_manager.get_text('hide_control', '隐藏控制')}",
-                    command=toggle_control_panel,
-                    bg='#3b82f6',
-                    fg='white',
-                    relief='flat',
-                    font=('Arial', 9),
-                    cursor='hand2'
-                )
-                toggle_btn.pack(side=tk.RIGHT, padx=(0, 5), pady=5)
-
-                tk.Label(
-                    control_header,
-                    text=f"[Control] {language_manager.get_text('axis_length_control', '轴长度控制')}",
-                    bg='#f8f9fa',
-                    font=('Arial', 12, 'bold'),
-                    fg='#1e40af'
-                ).pack(side=tk.LEFT, padx=5, pady=5)
-
-                # 创建轴长度控制器
-                axis_controller = AxisLengthController(
-                    control_content, ax, canvas, data, x_col, y_col
-                )
-
-                # 存储控制器引用
-                setattr(canvas, 'axis_controller', axis_controller)
-
-                print(f"[SUCCESS] {language_manager.get_text('chart_saved', '科学期刊风格图表和轴控制器创建成功')}")
-
-            except ImportError as e:
-                print(f"[WARNING] {language_manager.get_text('axis_control_import_failed', '轴控制器导入失败')}: {e}")
-                # 在控制面板显示错误信息
-                error_label = tk.Label(
-                    control_container,
-                    text=language_manager.get_text('axis_control_unavailable_check_file',
-                                                   '轴控制功能不可用\n请检查 axis_length_control.py'),
-                    bg='#fee2e2',
-                    fg='#dc2626',
-                    font=('Arial', 10),
-                    justify=tk.CENTER,
-                    padx=20,
-                    pady=20
-                )
-                error_label.pack(fill=tk.BOTH, expand=True, padx=5, pady=5)
-
+            embed_chart(window, ax, data, x_col, y_col, panel_title, f"Data points: {len(data):,}")
             return True
 
         except Exception as e:

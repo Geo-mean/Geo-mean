@@ -377,7 +377,7 @@ class ModernExcelAnalyzerGUI:
 
             plot_menu = tk.Menu(menubar, tearoff=0)
             menubar.add_cascade(label="Plot", menu=plot_menu)
-            plot_menu.add_command(label="Scatter Plot", command=self.generate_chart)
+            plot_menu.add_command(label="Scatter Plot…", command=self.open_scatter_plot)
             plot_menu.add_command(label="Histogram", command=self.open_histogram)
 
             # Process 菜单
@@ -400,6 +400,7 @@ class ModernExcelAnalyzerGUI:
                     analysis_menu.add_command(label="LOWESS Curve", command=lambda: run_lowess_analysis(self))
             except ImportError as e:
                 print(f"[WARNING] LOWESS module unavailable: {e}")
+            analysis_menu.add_command(label="Proportion Analysis", command=self.open_proportion_analysis)
 
             # Data Export 直接作为菜单栏按钮
             menubar.add_command(label="Data Export", command=self.open_export_dialog)
@@ -443,7 +444,7 @@ class ModernExcelAnalyzerGUI:
             ("Gridding",    self.open_geo_aggregation_dialog),
             ("|",           None),
             ("Moving Avg",  self.run_moving_window_analysis),
-            ("Plotting",    self.generate_chart),
+            ("Generate Scatter Plot", self.generate_chart),
             ("Save Chart",  self.save_chart),
         ]
 
@@ -545,23 +546,9 @@ class ModernExcelAnalyzerGUI:
         self.y_combo.pack(side=tk.LEFT)
         self.y_combo.bind('<<ComboboxSelected>>', self.on_column_changed)
 
-        # Plotting 按钮
-        plot_btn = tk.Button(
-            content_frame,
-            text="Plotting",
-            command=self.generate_chart,
-            font=('Arial', 9),
-            bg='#4a4a4a',
-            fg='white',
-            relief=tk.FLAT,
-            padx=12,
-            pady=3,
-            cursor='hand2',
-            bd=0
-        )
+        # Use the axes beside this button without showing a second prompt.
+        plot_btn = ttk.Button(content_frame, text="Generate Scatter Plot", command=self.generate_chart)
         plot_btn.pack(side=tk.LEFT, padx=(16, 0))
-        plot_btn.bind('<Enter>', lambda e: plot_btn.config(bg='#333333'))
-        plot_btn.bind('<Leave>', lambda e: plot_btn.config(bg='#4a4a4a'))
 
     def create_analysis_section(self):
         """创建分析区域 - Data Process (统一按钮大小)"""
@@ -1403,10 +1390,10 @@ class ModernExcelAnalyzerGUI:
             )
             bootstrap_median_btn.pack(side=tk.LEFT, padx=(0, 10))
 
-        # Plotting button
+        # Quick scatter plot.
         generate_btn = tk.Button(
             content_frame,
-            text="Plotting",  # Match your screenshot
+            text="Generate Scatter Plot",
             command=self.generate_chart,
             bg='#007bff',
             fg='white',
@@ -2171,7 +2158,8 @@ class ModernExcelAnalyzerGUI:
                 data=plot_data,
                 x_col=age_col,
                 y_col=result_col,
-                chart_type=chart_type
+                chart_type=chart_type,
+                panel_title="Bootstrap Percentile"
             )
 
             if success:
@@ -3953,6 +3941,39 @@ class ModernExcelAnalyzerGUI:
 
     # ======== 图表生成方法 ========
 
+    def open_scatter_plot(self):
+        """Let the Plot menu choose its own axes from the current dataset."""
+        from ui.scatter_dialog import ScatterDialog
+
+        data = self.global_data_manager.get_current_data(copy=False)
+        if data is None:
+            data = self.data
+        if data is None or data.empty:
+            self.show_warning_message("Scatter Plot", "Please load data first.")
+            return
+        numeric = data.select_dtypes(include=[np.number])
+        if numeric.shape[1] < 2:
+            self.show_warning_message("Scatter Plot", "A scatter plot needs two numeric columns.")
+            return
+        ScatterDialog(self.root, numeric, self.x_col_var.get(), self.y_col_var.get(),
+                      self._plot_scatter)
+
+    def open_proportion_analysis(self):
+        """Analyze a snapshot of the current, possibly filtered, rows."""
+        from ui.proportion_dialog import ProportionWindow
+
+        data = self.global_data_manager.get_current_data(copy=False)
+        if data is None:
+            data = self.data
+        if data is None or data.empty:
+            self.show_warning_message("Proportion Analysis", "Please load data first.")
+            return
+        if data.shape[1] < 2:
+            self.show_warning_message("Proportion Analysis", "Please load at least two columns.")
+            return
+        window = ProportionWindow(self.root, data.copy(), self.x_col_var.get(), self.y_col_var.get())
+        self._track_chart_window(window)
+
     def open_histogram(self):
         """Plot one column of the current dataset, independently of the X/Y pair."""
         from ui.histogram_dialog import HistogramWindow
@@ -3968,6 +3989,9 @@ class ModernExcelAnalyzerGUI:
             self.show_warning_message("Histogram", "No numeric columns available.")
             return
         window = HistogramWindow(self.root, numeric, self.x_col_var.get())
+        self._track_chart_window(window)
+
+    def _track_chart_window(self, window):
         windows = self.chart_controller.chart_windows
         windows.append(window)
 
@@ -3979,17 +4003,14 @@ class ModernExcelAnalyzerGUI:
         window.protocol("WM_DELETE_WINDOW", close)
 
     def generate_chart(self):
-        """生成图表 - 修复版"""
+        """Quick scatter plot using the axes on the main window."""
         try:
             is_valid, message = self.data_manager.validate_data_for_operation()
             if not is_valid:
                 self.show_warning_message(language_manager.get_text('warning', '警告'), message)
                 return
 
-            chart_type = self.chart_type_var.get()
-            if not chart_type:
-                chart_type = "Scatter Plot"
-                self.chart_type_var.set(chart_type)
+            chart_type = language_manager.get_text('scatter_chart', 'Scatter Plot')
             x_col = self.x_col_var.get()
             y_col = self.y_col_var.get()
 
@@ -4008,20 +4029,19 @@ class ModernExcelAnalyzerGUI:
                 )
                 return
 
-            # 生成图表
-            success, result_message = self.chart_controller.generate_chart(chart_data, x_col, y_col, chart_type)
-
-            if success:
-                data_count = len(chart_data)
-                status_message = f"Successfully generated {chart_type}: {data_source_info} ({data_count} DATAS)"
-                self.update_status(status_message)
-            else:
-                self.update_status(f"[Error] Chart generation failed: {result_message}")
-                self.show_error_message("Error", result_message)
-
+            self._plot_scatter(chart_data, x_col, y_col)
         except Exception as e:
             print(f"[ERROR] 图表生成失败: {e}")
             self.show_error_message("Error", f"Failed to display chart: {str(e)}")
+
+    def _plot_scatter(self, chart_data, x_col, y_col):
+        chart_type = language_manager.get_text('scatter_chart', 'Scatter Plot')
+        success, message = self.chart_controller.generate_chart(chart_data, x_col, y_col, chart_type)
+        if success:
+            self.update_status(f"{chart_type} — X: {x_col}   Y: {y_col}   ({len(chart_data):,} points)")
+        else:
+            self.update_status(f"[Error] Chart generation failed: {message}")
+            self.show_error_message("Error", message)
 
     def save_chart(self):
         """保存图表"""
@@ -4566,7 +4586,7 @@ class ModernExcelAnalyzerGUI:
 
             # 生成图表 - 这里会自动弹出图表窗口
             success, result_message = self.chart_controller.generate_chart(
-                chart_data, x_col, y_col, chart_type
+                chart_data, x_col, y_col, chart_type, panel_title="Moving Average"
             )
 
             if success:

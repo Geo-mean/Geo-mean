@@ -1,5 +1,6 @@
 import io
 import tkinter as tk
+from tkinter import ttk
 import unittest
 from unittest.mock import patch
 
@@ -178,15 +179,144 @@ class PlotMenuTests(unittest.TestCase):
         self.assertEqual((win.start.get(), win.end.get()), ("", ""))
         self.assertEqual(win.table.Count.sum(), 5)
 
-    def test_missing_data_and_scatter(self):
+    def test_missing_data(self):
         with patch.object(self.app.global_data_manager, "get_current_data", return_value=None), \
                 patch.object(self.app, "show_warning_message") as warn:
             self.plot.invoke("Histogram")
             warn.assert_called_once()
+            self.plot.invoke("Scatter Plot…")
+            warn.assert_called_with("Scatter Plot", "Please load data first.")
+        frame = pd.DataFrame({"Age": [1], "Site": ["A"]})
+        with patch.object(self.app.global_data_manager, "get_current_data", return_value=frame), \
+                patch.object(self.app, "show_warning_message") as warn:
+            self.plot.invoke("Scatter Plot…")
+            self.assertIn("two numeric columns", warn.call_args.args[1])
+
+    def test_quick_scatter(self):
         self.app.data = pd.DataFrame({"Age": [1, 2], "Y": [3, 4]})
         self.app.x_col_var.set("Age")
         self.app.y_col_var.set("Y")
+        button = next(w for w in self.app.y_combo.master.master.winfo_children()
+                      if isinstance(w, ttk.Button) and w["text"] == "Generate Scatter Plot")
         with patch.object(self.app.data_manager, "validate_data_for_operation", return_value=(True, "")), \
                 patch.object(self.app.chart_controller, "generate_chart", return_value=(True, "")) as generate:
-            self.plot.invoke("Scatter Plot")
+            button.invoke()
             self.assertEqual(generate.call_args.args[1:], ("Age", "Y", "Scatter Plot"))
+
+    def open_scatter(self, frame):
+        from ui.scatter_dialog import ScatterDialog
+        with patch.object(self.app.global_data_manager, "get_current_data", return_value=frame):
+            self.plot.invoke("Scatter Plot…")
+        self.assertFalse(self.errors)
+        return next(w for w in self.root.winfo_children() if isinstance(w, ScatterDialog))
+
+    def test_scatter_menu_selects_independent_axes(self):
+        data = pd.DataFrame({"Site": ["A", "B", "C"], "AGE": [1, 2, 3],
+                             "Age_uncertainty": [1., 1., 1.], "TIO2": [2., np.nan, np.inf]})
+        self.app.x_col_var.set("AGE")
+        self.app.y_col_var.set("Age_uncertainty")
+        with patch.object(self.app.chart_controller, "generate_chart", return_value=(True, "")) as generate:
+            dialog = self.open_scatter(data)
+            generate.assert_not_called()
+            self.assertEqual(dialog.plot.master.pack_slaves(), [dialog.plot, dialog.cancel])
+            self.assertEqual((dialog.x_box.get(), dialog.y_box.get()), ("AGE", "Age_uncertainty"))
+            self.assertNotIn("Site", dialog.y_box["values"])
+            dialog.y_box.current(2)
+            dialog.y_box.event_generate("<<ComboboxSelected>>")
+            self.assertEqual(dialog.notice.cget("text"), "Valid points: 1 of 3")
+            dialog.plot.invoke()
+            generate.assert_called_once()
+            points, *axes = generate.call_args.args
+            self.assertEqual(axes, ["AGE", "TIO2", "Scatter Plot"])
+            pd.testing.assert_frame_equal(points, data.loc[[0], ["AGE", "TIO2"]])
+            self.assertFalse(dialog.winfo_exists())
+            self.assertEqual(self.app.y_col_var.get(), "Age_uncertainty")
+
+    def test_scatter_menu_renders_selected_points(self):
+        from matplotlib.backends.backend_tkagg import NavigationToolbar2Tk
+        import matplotlib.pyplot as plt
+
+        def descendants(widget):
+            for child in widget.winfo_children():
+                yield child
+                yield from descendants(child)
+
+        self.app.data = pd.DataFrame({"AGE": [999], "TIO2": [999]})
+        frame = pd.DataFrame({"AGE": [10., 11., 12.], "TIO2": [1., np.nan, 2.]})
+        dialog = self.open_scatter(frame)
+        dialog.x_box.current(0)
+        dialog.y_box.current(1)
+        dialog.y_box.event_generate("<<ComboboxSelected>>")
+        with patch.object(self.app, "show_error_message") as error:
+            dialog.plot.invoke()
+            error.assert_not_called()
+        win = self.app.chart_controller.chart_windows[-1]
+        win.withdraw()
+        self.assertIsNone(self.root.grab_current())
+        toolbar = next(w for w in descendants(win) if isinstance(w, NavigationToolbar2Tk))
+        self.addCleanup(plt.close, toolbar.canvas.figure)
+        ax = toolbar.canvas.figure.axes[0]
+        self.assertIn("AGE vs TIO2", ax.get_title())
+        np.testing.assert_allclose(ax.collections[0].get_offsets(), [[10., 1.], [12., 2.]])
+        self.refresh()
+
+        buttons = {w["text"]: w for w in descendants(win) if isinstance(w, ttk.Button)}
+        toggle = buttons["Hide Panel"]
+        panel = buttons["Reset Settings"].master
+        self.assertIsInstance(panel, ttk.Frame)
+        self.assertEqual(buttons["View Data"].grid_info()["row"], buttons["Save Chart"].grid_info()["row"])
+        self.assertEqual(buttons["View Data"].grid_info()["column"], 0)
+        self.assertEqual(buttons["Save Chart"].grid_info()["column"], 1)
+        controller = toolbar.canvas.axis_controller
+        initial = ax.get_xlim() + ax.get_ylim()
+        entries = (controller.x_min_entry, controller.x_max_entry,
+                   controller.y_min_entry, controller.y_max_entry)
+        limits = (9., 15., 0., 4.)
+        for i, (entry, value) in enumerate(zip(entries, limits)):
+            self.assertIsInstance(entry, ttk.Entry)
+            self.assertEqual(entry.grid_info()["row"], i // 2 + 1)
+            self.assertEqual(entry.grid_info()["column"], i % 2 + 1)
+            entry.delete(0, tk.END)
+            entry.insert(0, str(value))
+        with patch("tkinter.messagebox.showinfo"), patch("tkinter.messagebox.showerror") as error:
+            buttons["Apply Range"].invoke()
+            error.assert_not_called()
+            self.assertEqual(ax.get_xlim() + ax.get_ylim(), limits)
+            toggle.invoke()
+            self.assertFalse(panel.winfo_manager())
+            self.assertEqual(toggle["text"], "Show Panel")
+            toggle.invoke()
+            self.assertEqual(panel.winfo_manager(), "pack")
+            self.assertEqual(toggle["text"], "Hide Panel")
+            self.assertEqual(ax.get_xlim() + ax.get_ylim(), limits)
+            buttons["Reset Settings"].invoke()
+            np.testing.assert_allclose(ax.get_xlim() + ax.get_ylim(), initial)
+            np.testing.assert_allclose([float(entry.get()) for entry in entries], initial)
+            with patch("tkinter.filedialog.asksaveasfilename", return_value="chart.png"), \
+                    patch.object(ax.figure, "savefig") as save:
+                buttons["Save Chart"].invoke()
+                save.assert_called_once_with("chart.png", dpi=300, bbox_inches="tight")
+            buttons["View Data"].invoke()
+            error.assert_not_called()
+            self.assertTrue(any(isinstance(w, tk.Toplevel) and "AGE vs TIO2" in w.title()
+                                for w in win.winfo_children()))
+        self.refresh()
+
+    def test_scatter_menu_empty_selection_invalid_pairs_and_cancel(self):
+        data = pd.DataFrame({"Age": [1., np.nan], "Ni": [np.nan, 2.], "Cu": [3., 4.]})
+        with patch.object(self.app.chart_controller, "generate_chart") as generate:
+            dialog = self.open_scatter(data)
+            self.assertTrue(dialog.plot.instate(["disabled"]))
+            dialog.x_box.current(0)
+            for index, hint in [(0, "different"), (1, "No rows")]:
+                dialog.y_box.current(index)
+                dialog.y_box.event_generate("<<ComboboxSelected>>")
+                self.assertTrue(dialog.plot.instate(["disabled"]))
+                self.assertIn(hint, dialog.notice.cget("text"))
+                dialog.plot.invoke()
+            dialog.y_box.current(2)
+            dialog.y_box.event_generate("<<ComboboxSelected>>")
+            self.assertFalse(dialog.plot.instate(["disabled"]))
+            dialog.cancel.invoke()
+            generate.assert_not_called()
+            self.assertEqual((self.app.x_col_var.get(), self.app.y_col_var.get()), ("", ""))
